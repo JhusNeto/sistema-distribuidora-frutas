@@ -1,0 +1,151 @@
+# Docker Compose - Produção
+# Sistema Operacional de Distribuição de Frutas
+# Use: docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
+
+services:
+  # Backend FastAPI (Produção)
+  api-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: distribuidora_frutas_backend_prod
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db-service:5432/${POSTGRES_DB}
+      - REDIS_URL=${REDIS_URL:-redis://redis-service:6379/0}
+      - DEBUG=False
+      - ENVIRONMENT=production
+      - SECRET_KEY=${SECRET_KEY}
+    env_file:
+      - .env.prod
+    volumes:
+      - ./logs:/app/logs
+      - ./app/static:/app/app/static:ro
+    depends_on:
+      db-service:
+        condition: service_healthy
+      redis-service:
+        condition: service_healthy
+    networks:
+      - distribuidora-net
+    restart: always
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Frontend Next.js (Produção)
+  frontend-service:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    container_name: distribuidora_frutas_frontend_prod
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    environment:
+      - NODE_ENV=production
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    depends_on:
+      api-service:
+        condition: service_healthy
+    networks:
+      - distribuidora-net
+    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:3000 || curl -f http://localhost:3000 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # PostgreSQL Database (Produção)
+  db-service:
+    image: postgres:14-alpine
+    container_name: distribuidora_frutas_db_prod
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_INITDB_ARGS=--encoding=UTF8
+    volumes:
+      - postgres_data_prod:/var/lib/postgresql/data
+      - ./backups:/backups:ro
+    networks:
+      - distribuidora-net
+    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # Não expor portas em produção (acesso apenas interno)
+    # ports:
+    #   - "5432:5432"
+
+  # Redis (Produção)
+  redis-service:
+    image: redis:7-alpine
+    container_name: distribuidora_frutas_redis_prod
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
+    volumes:
+      - redis_data_prod:/data
+    networks:
+      - distribuidora-net
+    restart: always
+    healthcheck:
+      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Workers futuros (placeholders)
+  # ocr-worker:
+  #   image: ${DOCKER_REGISTRY}/ocr-worker:${IMAGE_TAG}
+  #   networks:
+  #     - distribuidora-net
+  #   restart: always
+  #
+  # ia-worker:
+  #   image: ${DOCKER_REGISTRY}/ia-worker:${IMAGE_TAG}
+  #   networks:
+  #     - distribuidora-net
+  #   restart: always
+
+networks:
+  distribuidora-net:
+    driver: bridge
+    name: distribuidora-net
+    internal: false  # Permitir acesso externo para nginx
+
+volumes:
+  postgres_data_prod:
+    name: distribuidora_postgres_data_prod
+  redis_data_prod:
+    name: distribuidora_redis_data_prod
+
